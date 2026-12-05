@@ -119,6 +119,9 @@ adapter can speak the same contract over a subprocess bridge of JSON lines
 | `scm` | Data-only Git staging for SCM-derived versions |
 | `transaction` | Applying proposals: stale checks, locking, journal, recovery |
 | `scan`, `inventory` | Inventories, identities, Grype scanning and policy |
+| `graph` | Lock graphs and dependency paths, for introducers and security updates |
+| `security` | Security updates: which packages move toward which fix versions, and whether the candidate fixed them |
+| `impact` | Impact analysis of a lock change: affected packages, usage sites and affected files (library only, not yet in the CLI) |
 | `process` | Running backends: timeouts, process-tree cancellation, redaction |
 | `constraint`, `pep440`, `conda_version`, `cutoff`, `pypi` | Constraint acceptance, version ordering, release-age cutoffs and PyPI evidence |
 | `config` | `depsmith.toml` |

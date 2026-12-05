@@ -55,7 +55,8 @@ same way and then offers to save the selection (default no).
 
 `--cooldown-days` asks for a minimum release age. An adapter that cannot
 enforce it rejects the request (exit 2) rather than ignoring it, because
-ignoring it would relax your policy. For Pixi, set the native release-age
+ignoring it would relax your policy. npm enforces it as `--before` (see
+[npm adapter](npm-adapter)). For Pixi, set the native release-age
 cutoff (`exclude-newer`) in the manifest instead; depsmith respects it (see
 [Pixi adapter](Pixi-adapter)).
 
