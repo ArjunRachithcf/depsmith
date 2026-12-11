@@ -55,14 +55,17 @@ concurrent edits are never overwritten.
 For Git repository roots and ordinary linked worktrees, the stage keeps Git
 history, tags, the index and dirty source files, so SCM-derived package
 versions are calculated normally. Hooks, remotes and credentials are not
-copied. Select the repository root, not a subdirectory. Nested repositories,
-submodules, external object stores, sparse checkouts, external attributes,
-configuration includes or filters, and worktree-specific configuration are
-rejected with a configuration error. Large histories add copying and hashing
-cost.
+copied. Select the repository root, not a subdirectory. External object
+stores, sparse checkouts, external attributes, configuration includes or
+filters, and worktree-specific configuration are rejected with a configuration
+error. Large histories add copying and hashing cost.
 
-Repository symlinks and local dependencies outside the repository are
-rejected.
+Symlinks that stay inside the repository are staged as the same links. A
+**left-out path** is not copied: a symlink that points outside the repository
+(or into another left-out path), a nested repository or a submodule. It fails
+every target whose directory holds it, naming the path and why, while targets
+elsewhere are prepared as usual; a root target holds every path. Local
+dependencies outside the repository are rejected.
 
 ## Backend processes
 
