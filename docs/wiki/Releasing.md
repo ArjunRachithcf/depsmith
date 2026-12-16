@@ -7,8 +7,8 @@ The project is an alpha. A green build is not a published release.
 CI builds standalone executables and installs/tests wheels on Linux x86-64,
 Windows x86-64, macOS Intel and Apple Silicon. It checks Rust 1.89, installs
 from the sdist, and builds/tests the conda-forge recipe on Linux against that
-commit's sdist. Native Pixi,
-Grype, pypi.org and GitHub API tests run in the separate Integration workflow on
+commit's sdist. Native Pixi, uv, npm, cargo,
+conda-lock, Grype, conda-forge, pypi.org, crates.io and GitHub API tests run in the separate Integration workflow on
 pull requests (informational), on `main`, nightly (failures open a
 `nightly-integration` issue) and as a gate in the Release workflow.
 Windows process-tree termination still needs dedicated native acceptance coverage.

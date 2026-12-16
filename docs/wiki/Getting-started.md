@@ -92,7 +92,8 @@ with repeated `--target` flags or `--all`; interactive runs can also choose and
 save them (see [Configuration](Configuration)).
 
 `check` prepares a **proposal** in a stage and writes nothing. It exits 1 when
-updates are pending and 0 when there are none. Add `--json` or `--markdown` for
+updates are pending, 6 when a target is held back because its update would
+downgrade a package, and 0 when there are none. Add `--json` or `--markdown` for
 machine-readable or review-friendly reports.
 
 ## Apply updates
