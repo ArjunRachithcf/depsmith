@@ -287,7 +287,37 @@ impl Adapter for Pixi {
             "--manifest-path".into(),
             manifest.to_string_lossy().into(),
         ];
-        args.extend(options.packages.clone());
+        // `pixi update` names packages as the lock records them, so a PyPI
+        // package declared as `GitPython` is updated as `gitpython`.
+        args.extend(options.packages.iter().map(|name| {
+            let held = before.iter().any(|p| p.name == *name);
+            before
+                .iter()
+                .find(|p| {
+                    !options.upgrade
+                        && !held
+                        && p.ecosystem == "pypi"
+                        && pypi_key(&p.name) == pypi_key(name)
+                })
+                .map_or_else(|| name.clone(), |p| p.name.clone())
+        }));
+        // A plain update would move Git pins: update every other package.
+        if options.packages.is_empty() && !options.upgrade && !options.refresh_git {
+            let git = git_artifacts(&before);
+            let pinned = |name: &str| {
+                before
+                    .iter()
+                    .any(|p| p.name == name && git.contains(&p.artifact))
+            };
+            if !git.is_empty() {
+                let others: std::collections::BTreeSet<&str> = before
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .filter(|name| !pinned(name))
+                    .collect();
+                args.extend(others.into_iter().map(str::to_owned));
+            }
+        }
         run_env(
             &options.tool("pixi"),
             &args,
