@@ -771,15 +771,85 @@ impl Adapter for Cargo {
         if options.precise.is_empty() || !options.packages.is_empty() {
             report = run_env_output(&cargo, &args, stage, timeout, &msrv)?.1;
         }
+        // The lock as it stands: each command below can move other crates.
+        let lock_file = stage.join(lock_path(target));
+        let locked = || match fs::read_to_string(&lock_file) {
+            Ok(text) => lock_inventory(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(e.into()),
+        };
+        // A whole update moves Git dependencies to their branch's newest
+        // commit; without --refresh-git, put each back on its commit.
+        if !options.refresh_git && options.packages.is_empty() && options.precise.is_empty() {
+            for pinned in check.before() {
+                let Some((source, commit)) = pinned
+                    .artifact
+                    .rsplit_once('#')
+                    .filter(|(source, _)| source.starts_with("git+"))
+                else {
+                    continue;
+                };
+                let Some(moved) = locked()?.into_iter().find(|p| {
+                    p.name == pinned.name
+                        && p.artifact != pinned.artifact
+                        && p.artifact
+                            .rsplit_once('#')
+                            .is_some_and(|(s, _)| s == source)
+                }) else {
+                    continue;
+                };
+                // A full package ID: a crate can also come from a registry.
+                let mut back = update.clone();
+                back.extend([
+                    "-p".into(),
+                    format!("{source}#{}@{}", moved.name, moved.version),
+                    "--precise".into(),
+                    commit.into(),
+                ]);
+                run_env_output(&cargo, &back, stage, timeout, &msrv)?;
+            }
+        }
+        let mut stays = vec![];
         for request in &options.precise {
-            let mut precise = update.clone();
-            precise.extend([
-                "-p".into(),
-                request.package.clone(),
-                "--precise".into(),
-                request.version.clone(),
-            ]);
-            report.push_str(&run_env_output(&cargo, &precise, stage, timeout, &msrv)?.1);
+            // A crate locked at several versions is named by each one below
+            // the request, as cargo requires.
+            let mut specs: Vec<String> = locked()?
+                .iter()
+                .filter(|p| {
+                    p.name == request.package
+                        && crate::ecosystem::scheme("cargo").is_some_and(|s| {
+                            s.compare(&p.version, &request.version) == std::cmp::Ordering::Less
+                        })
+                })
+                .map(|p| format!("{}@{}", p.name, p.version))
+                .collect();
+            specs.sort();
+            specs.dedup();
+            if specs.is_empty() {
+                specs.push(request.package.clone());
+            }
+            for spec in specs {
+                let mut precise = update.clone();
+                precise.extend([
+                    "-p".into(),
+                    spec.clone(),
+                    "--precise".into(),
+                    request.version.clone(),
+                ]);
+                match run_env_output(&cargo, &precise, stage, timeout, &msrv) {
+                    Ok((_, output)) => report.push_str(&output),
+                    // A version cargo cannot select, such as one a parent's
+                    // requirement excludes, leaves the crate where it is; the
+                    // security update then reports that fix as blocked.
+                    Err(error) if error.to_string().contains("failed to select a version") => {
+                        stays.push(format!(
+                            "{}: {} stays: cargo cannot select {}",
+                            target.id, spec, request.version
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
         }
         let resolved = check.resolved(stage, options.refresh_git)?;
         run_env_output(
@@ -795,7 +865,10 @@ impl Adapter for Cargo {
             timeout,
             &msrv,
         )?;
-        check.candidate(stage, target, &resolved, held_back(&report, target))
+        let mut candidate =
+            check.candidate(stage, target, &resolved, held_back(&report, target))?;
+        candidate.validation.extend(stays);
+        Ok(candidate)
     }
 }
 
