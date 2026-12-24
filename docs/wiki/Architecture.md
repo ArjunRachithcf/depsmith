@@ -62,8 +62,15 @@ instead of being ignored. See the `depsmith_core::adapter` module docs.
   comments and layout.
 - `availability`: the registry of each ecosystem and any release-age policy,
   as data (`RegistryConfig`).
-- `pin`: an immutable replacement for a movable reference, such as the commit
-  of an action's release tag.
+- `pin` and `accept_reference`: an immutable replacement for a movable
+  reference, such as the commit of an action's release tag, and an adapter's
+  own resolution of `--accept`, such as an action moving to a newer major.
+- `local_projects`: the `pyproject.toml` files of local projects the target
+  installs from a path.
+- `lock_graph`, `lock_platforms` and `lock_unreadable`: the lock graph behind
+  introducers and dependency paths, the platforms a lock names, and whether
+  the lock is one the backend cannot read and rewrites (compared as an empty
+  lock).
 - `inventory` and `prepare`: read a lock, and resolve a candidate.
 
 Suggestions and `--accept` are generic: the engine reads declarations, asks
@@ -119,6 +126,9 @@ adapter can speak the same contract over a subprocess bridge of JSON lines
 | `scm` | Data-only Git staging for SCM-derived versions |
 | `transaction` | Applying proposals: stale checks, locking, journal, recovery |
 | `scan`, `inventory` | Inventories, identities, Grype scanning and policy |
+| `security` | Security updates: the packages actionable findings move, and whether the candidate fixed them |
+| `graph` | Lock graphs and dependency paths from declared dependencies |
+| `impact` | Impact analysis of a lock change (a Rust library API): affected packages, usage sites and affected files |
 | `process` | Running backends: timeouts, process-tree cancellation, redaction |
 | `constraint`, `pep440`, `conda_version`, `cutoff`, `pypi` | Constraint acceptance, version ordering, release-age cutoffs and PyPI evidence |
 | `config` | `depsmith.toml` |
