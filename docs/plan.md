@@ -64,7 +64,7 @@ Support whole-project updates and selected direct dependencies. Show all resulti
 
 Initially update remote `uses:` references in workflow files, including remote reusable workflows. Leave local actions, Docker references, script contents, runner labels, and action inputs unchanged.
 
-Stay within the current major release line by default. Offer major upgrades separately. Preserve existing tag or commit-pinning style; a suggestion to convert tags to full commit pins is deferred to 0.2. Unresolvable custom references remain unchanged with an explanation.
+Stay within the current major release line by default. Offer major upgrades separately. Preserve existing tag or commit-pinning style and suggest converting tags to full commit pins (shipped, §8). Unresolvable custom references remain unchanged with an explanation.
 
 **Staging and application**
 
@@ -112,6 +112,7 @@ Define exit statuses:
 | 3 | Tool, resolution, validation, or scanner failure |
 | 4 | Configured policy rejected the proposal |
 | 5 | Partial success |
+| 6 | Check held a target back because resolving would downgrade a package (ADR 0008) |
 
 Noninteractive partial application requires explicit opt-in. Resolve, scan, and apply within one job; portable executable proposals are deferred. CI examples cover GitHub Actions and a provider-neutral shell job. Existing pipeline steps own commits and PRs.
 

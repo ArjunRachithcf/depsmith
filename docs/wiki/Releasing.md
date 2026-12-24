@@ -51,15 +51,15 @@ targets it, and a final release fails validation until that file is removed.
    for owner `ArjunRachithcf`, repository `depsmith`, workflow `release.yml`,
    environment `pypi`. Confirm ownership/availability of the PyPI project first.
 4. Run **Release** again with `publish` true. Only after all build/test jobs
-   succeed does it request the environment approvals. It uploads those tested
-   wheels and sdist to PyPI, publishes `depsmith-core` then `depsmith` to
-   crates.io, and creates a **draft** GitHub release (a pre-release for
+   succeed does it request the environment approvals. It publishes
+   `depsmith-core` then `depsmith` to crates.io, then uploads those tested
+   wheels and sdist to PyPI, and creates a **draft** GitHub release (a pre-release for
    `a`/`b`/`rc` tags) with the CLI archives named by target triple, the install
    scripts, Python distributions, the Linux conda package and `SHA256SUMS`.
    Inspect and publish the GitHub draft separately.
 
-PyPI publishing and draft creation are independent jobs: one may succeed while
-another fails. Inspect their results before retrying; an existing PyPI version
+PyPI publishing waits for crates.io, and draft creation is independent of
+both: one may succeed while another fails. Inspect their results before retrying; an existing PyPI version
 cannot be replaced. Do not move a tag during a release. No conda upload is
 automated: conda-forge publishes from its feedstock.
 The GitHub environments and PyPI publisher are external setup, not created by

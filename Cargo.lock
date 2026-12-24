@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "depsmith"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "clap",
  "depsmith-core",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "depsmith-core"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "flate2",
  "ignore",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "depsmith-python"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "depsmith",
  "depsmith-core",
