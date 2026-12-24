@@ -70,9 +70,11 @@ jobs:
     uses: ./.github/workflows/integration.yml
     with:
       ref: ${{ needs.validate.outputs.sha }}
+  # After crates.io, which has failed before: a PyPI version cannot be
+  # replaced, so it must not be the only one published.
   pypi:
     if: inputs.publish
-    needs: [build, integration]
+    needs: [build, integration, crates]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

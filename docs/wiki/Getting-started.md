@@ -17,16 +17,18 @@ On Windows, `irm https://github.com/ArjunRachithcf/depsmith/releases/latest/down
 The install scripts download the release executable for your platform, verify
 it against the release's `SHA256SUMS` before installing anything, and install
 it to `~/.local/bin` (`%LOCALAPPDATA%\depsmith\bin` on Windows); they never
-edit your shell startup files. While only release candidates are published,
-ask for one explicitly:
+edit your shell startup files. The Linux executable is for x86-64 with glibc
+2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9). While only release candidates
+are published, ask for one explicitly:
 
 ```sh
-curl -fsSL https://github.com/ArjunRachithcf/depsmith/releases/download/v0.1.0-rc.2/install.sh | sh -s -- --version v0.1.0-rc.2
+curl -fsSL https://github.com/ArjunRachithcf/depsmith/releases/download/v0.1.0-rc.3/install.sh | sh -s -- --version v0.1.0-rc.3
+cargo install depsmith --version 0.1.0-rc.3   # or cargo binstall
 ```
 
 ```powershell
-$env:DEPSMITH_VERSION = "v0.1.0-rc.2"
-irm https://github.com/ArjunRachithcf/depsmith/releases/download/v0.1.0-rc.2/install.ps1 | iex
+$env:DEPSMITH_VERSION = "v0.1.0-rc.3"
+irm https://github.com/ArjunRachithcf/depsmith/releases/download/v0.1.0-rc.3/install.ps1 | iex
 ```
 
 Other options: `--pre` (newest release including pre-releases), `--prefix DIR`

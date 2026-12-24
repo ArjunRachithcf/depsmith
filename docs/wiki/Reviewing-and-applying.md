@@ -33,7 +33,7 @@ input changed, including Git metadata such as tags or the index, the proposal
 is **stale**: nothing is written and it must be prepared again. Uncommitted
 edits are never overwritten.
 
-Targets that write the same file conflict and block preparation. When some
+Targets that write the same file differently conflict and block preparation. When some
 targets failed, applying requires explicit opt-in (`--allow-partial`, or
 `apply(allow_partial=True)` in Python) and then writes only the successful
 targets (exit 5, partial success).
@@ -55,14 +55,17 @@ concurrent edits are never overwritten.
 For Git repository roots and ordinary linked worktrees, the stage keeps Git
 history, tags, the index and dirty source files, so SCM-derived package
 versions are calculated normally. Hooks, remotes and credentials are not
-copied. Select the repository root, not a subdirectory. Nested repositories,
-submodules, external object stores, sparse checkouts, external attributes,
-configuration includes or filters, and worktree-specific configuration are
-rejected with a configuration error. Large histories add copying and hashing
-cost.
+copied. Select the repository root, not a subdirectory. External object
+stores, sparse checkouts, external attributes, configuration includes or
+filters, and worktree-specific configuration are rejected with a configuration
+error. Large histories add copying and hashing cost.
 
-Repository symlinks and local dependencies outside the repository are
-rejected.
+Symlinks that stay inside the repository are recreated in the stage as the
+same links. A symlink that points outside the repository or into another
+left-out path, and a nested repository or submodule, is a **left-out path**:
+the stage does not copy it, and it fails every target whose directory holds it,
+naming the path and why. Targets elsewhere in the repository are prepared as
+usual, and `discover` never fails on them.
 
 ## Backend processes
 

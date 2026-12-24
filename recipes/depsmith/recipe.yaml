@@ -5,7 +5,7 @@ schema_version: 1
 
 context:
   name: depsmith
-  version: "0.1.0rc1"
+  version: "0.1.0rc2"
 
 package:
   name: ${{ name }}
@@ -13,7 +13,7 @@ package:
 
 source:
   url: https://pypi.org/packages/source/${{ name[0] }}/${{ name }}/${{ name }}-${{ version }}.tar.gz
-  sha256: 4ad4a7cd8646478b0ee49e08817f41deb4153a572709f21fb52820d27c932224
+  sha256: 01116c680a1d3e76d964c4c36c37cbdc22d46d2856d1d79b7ced814c045a93e4
 
 build:
   number: 0
