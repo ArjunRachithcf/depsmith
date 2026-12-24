@@ -20,6 +20,10 @@ struct Move {
     fix_version: String,
     /// The actionable findings it fixes.
     findings: Vec<Finding>,
+    /// Findings of fix releases it aimed at before, which it fixes too.
+    met: Vec<Finding>,
+    /// For `patch`, the published releases it can aim at.
+    available: Vec<String>,
     /// Whether the target does not declare it.
     transitive: bool,
     /// For a transitive package, the dependency paths from each declared
@@ -471,6 +475,8 @@ pub(crate) fn select(
                 declared: name,
                 fix_version,
                 findings: findings.iter().copied().cloned().collect(),
+                met: vec![],
+                available,
                 transitive: true,
             };
             // The tool must be shown to move it, and no requirement on every
@@ -560,6 +566,8 @@ pub(crate) fn select(
             declared,
             fix_version,
             findings: findings.into_iter().cloned().collect(),
+            met: vec![],
+            available,
         });
     }
     Ok(selection)
@@ -569,6 +577,47 @@ impl Selection {
     /// Whether the update moves anything.
     pub(crate) fn is_empty(&self) -> bool {
         self.moves.is_empty()
+    }
+
+    /// When a fix release is itself affected by newer advisories, aim each
+    /// such package past them: true, with its fix version raised to a
+    /// release that fixes those and every finding it already aimed to fix,
+    /// when each finding the candidate's `report` introduced is on a
+    /// package this update moves and such a release exists; false, changing
+    /// no fix version, otherwise.
+    pub(crate) fn raise(&mut self, report: &ScanReport, aim: SecurityTarget) -> bool {
+        let mut met: Vec<(usize, Vec<Finding>)> = vec![];
+        for finding in report.introduced.iter().filter(|f| f.suppression.is_none()) {
+            let Some(index) = self.moves.iter().position(|m| {
+                m.ecosystem == ecosystem_of(finding)
+                    && same_name(&m.ecosystem, &finding.package, &m.declared)
+            }) else {
+                return false;
+            };
+            match met.iter_mut().find(|(i, _)| *i == index) {
+                Some((_, findings)) => findings.push(finding.clone()),
+                None => met.push((index, vec![finding.clone()])),
+            }
+        }
+        let mut raised = vec![];
+        for (index, introduced) in met {
+            let m = &self.moves[index];
+            let all: Vec<&Finding> = m.findings.iter().chain(&m.met).chain(&introduced).collect();
+            let Some(fix) = aim_for(&all, aim, &m.available).filter(|v| {
+                compare(&m.ecosystem, v, &m.fix_version) == Ordering::Greater
+                    && all.iter().all(|f| fixes(f, v))
+            }) else {
+                return false;
+            };
+            raised.push((index, fix, introduced));
+        }
+        let any = !raised.is_empty();
+        for (index, fix, introduced) in raised {
+            let m = &mut self.moves[index];
+            m.fix_version = fix;
+            m.met.extend(introduced);
+        }
+        any
     }
 
     /// The options that move exactly the selected packages: precise

@@ -66,6 +66,10 @@ use adapter::Adapter;
 pub use model::*;
 use std::{collections::BTreeMap, fs, path::Path};
 
+/// How many times a security update aims past a fix release that newer
+/// advisories affect before it fails.
+const AIM_PAST_ROUNDS: usize = 3;
+
 /// Discovers targets and prepares proposals with a set of adapters. The
 /// default engine has the Pixi, GitHub Actions, Cargo, conda and uv adapters.
 pub struct Engine {
@@ -470,6 +474,9 @@ impl Engine {
                     });
                 }
             }
+            // What a security update picks its packages with, to pick them
+            // again when it aims past a fix release.
+            let requested = options.clone();
             let mut security = None;
             if options.security_only {
                 match security::select(
@@ -520,7 +527,7 @@ impl Engine {
                     }
                 }
             }
-            let (options, fallback) = self.precise_fallback(&target, options);
+            let (mut options, fallback) = self.precise_fallback(&target, options);
             proposal.validation.extend(fallback);
             // Moving nothing must not become moving everything.
             if options.packages.is_empty()
@@ -557,88 +564,96 @@ impl Engine {
                 });
                 continue;
             }
-            let restored = stage.clear_beside().and_then(|()| {
-                working_tree::stage(&root, stage.path(), &proposal.inputs, &proposal.layout)
-            });
-            if restored.is_err() {
-                // A target can leave what staging cannot delete, such as a
-                // read-only directory: stage this one afresh instead.
-                stage = working_tree::Stage::new(&root)?;
-                working_tree::stage(&root, stage.path(), &proposal.inputs, &proposal.layout)?;
-            }
-            let mut conflict = false;
-            let prepared = adapter
-                .availability(stage.path(), &target)
-                .and_then(|config| {
-                    // Acceptance edits the staged declarations before the
-                    // adapter resolves; suggestions describe the result.
-                    let lookup = constraints::Lookup::new(stage.path(), &options, config);
-                    let accepted = constraints::accept(
-                        adapter,
-                        stage.path(),
-                        &target,
-                        &options.accept,
-                        &lookup,
-                    )?;
-                    let resolve = UpdateOptions {
-                        accept: vec![],
-                        ..options.clone()
-                    };
-                    let mut candidate = adapter.prepare(stage.path(), &target, &resolve)?;
-                    candidate.validation.splice(0..0, accepted);
-                    candidate.suggestions.extend(constraints::suggest(
-                        adapter,
-                        stage.path(),
-                        &target,
-                        &lookup,
-                    )?);
-                    Ok(candidate)
-                })
-                .and_then(|mut candidate| {
-                    // A relock can rename a platform, as Pixi lock v7 names
-                    // a platform older locks keep under its subdir: compare
-                    // the baseline under the candidate's names.
-                    let renames = LockPlatform::renames(
-                        &LockPlatform::of(
-                            &adapter.lock_platforms(&root, &target)?,
-                            &candidate.before,
-                        ),
-                        &LockPlatform::of(
-                            &adapter.lock_platforms(stage.path(), &target)?,
-                            &candidate.after,
-                        ),
-                    );
-                    for package in &mut candidate.before {
-                        LockPlatform::rename(&renames, &mut package.platform);
-                    }
-                    let mut moved = DependencyChange::between(&candidate.before, &candidate.after);
-                    let downgrades = downgrades(&moved);
-                    if !downgrades.is_empty() {
-                        let named = downgrades.join(", ");
-                        if options.allow_downgrades {
-                            proposal
-                                .validation
-                                .push(format!("{}: downgrades allowed: {named}", target.id));
-                        } else {
-                            // A downgrade is no update (ADR 0008): hold the target
-                            // back. Its lock stays as it is, so scans and security
-                            // outcomes describe that lock.
-                            proposal.validation.push(format!(
-                                "{}: held back, no upgrade fix for now: resolving would \
+            // A fix release that newer advisories affect is aimed past, and
+            // the target resolved again, a few times at most.
+            let mut rounds = 0;
+            let noted = proposal.validation.len();
+            loop {
+                let restored = stage.clear_beside().and_then(|()| {
+                    working_tree::stage(&root, stage.path(), &proposal.inputs, &proposal.layout)
+                });
+                if restored.is_err() {
+                    // A target can leave what staging cannot delete, such as a
+                    // read-only directory: stage this one afresh instead.
+                    stage = working_tree::Stage::new(&root)?;
+                    working_tree::stage(&root, stage.path(), &proposal.inputs, &proposal.layout)?;
+                }
+                let mut conflict = false;
+                let mut aim_past = false;
+                let prepared = adapter
+                    .availability(stage.path(), &target)
+                    .and_then(|config| {
+                        // Acceptance edits the staged declarations before the
+                        // adapter resolves; suggestions describe the result.
+                        let lookup = constraints::Lookup::new(stage.path(), &options, config);
+                        let accepted = constraints::accept(
+                            adapter,
+                            stage.path(),
+                            &target,
+                            &options.accept,
+                            &lookup,
+                        )?;
+                        let resolve = UpdateOptions {
+                            accept: vec![],
+                            ..options.clone()
+                        };
+                        let mut candidate = adapter.prepare(stage.path(), &target, &resolve)?;
+                        candidate.validation.splice(0..0, accepted);
+                        candidate.suggestions.extend(constraints::suggest(
+                            adapter,
+                            stage.path(),
+                            &target,
+                            &lookup,
+                        )?);
+                        Ok(candidate)
+                    })
+                    .and_then(|mut candidate| {
+                        // A relock can rename a platform, as Pixi lock v7 names
+                        // a platform older locks keep under its subdir: compare
+                        // the baseline under the candidate's names.
+                        let renames = LockPlatform::renames(
+                            &LockPlatform::of(
+                                &adapter.lock_platforms(&root, &target)?,
+                                &candidate.before,
+                            ),
+                            &LockPlatform::of(
+                                &adapter.lock_platforms(stage.path(), &target)?,
+                                &candidate.after,
+                            ),
+                        );
+                        for package in &mut candidate.before {
+                            LockPlatform::rename(&renames, &mut package.platform);
+                        }
+                        let mut moved =
+                            DependencyChange::between(&candidate.before, &candidate.after);
+                        let downgrades = downgrades(&moved);
+                        if !downgrades.is_empty() {
+                            let named = downgrades.join(", ");
+                            if options.allow_downgrades {
+                                proposal
+                                    .validation
+                                    .push(format!("{}: downgrades allowed: {named}", target.id));
+                            } else {
+                                // A downgrade is no update (ADR 0008): hold the target
+                                // back. Its lock stays as it is, so scans and security
+                                // outcomes describe that lock.
+                                proposal.validation.push(format!(
+                                    "{}: held back, no upgrade fix for now: resolving would \
                                  downgrade {named} (--allow-downgrades proposes it)",
-                                target.id,
-                            ));
-                            proposal
-                                .unresolved
-                                .extend(moved.iter().filter_map(|change| {
-                                    let (before, after) =
-                                        (change.before.as_ref()?, change.after.as_ref()?);
-                                    crate::ecosystem::downgrade(
-                                        &after.ecosystem,
-                                        &before.version,
-                                        &after.version,
-                                    )
-                                    .then(|| Unresolved {
+                                    target.id,
+                                ));
+                                proposal
+                                    .unresolved
+                                    .extend(moved.iter().filter_map(|change| {
+                                        let (before, after) =
+                                            (change.before.as_ref()?, change.after.as_ref()?);
+                                        crate::ecosystem::downgrade(
+                                            &after.ecosystem,
+                                            &before.version,
+                                            &after.version,
+                                        )
+                                        .then(|| {
+                                            Unresolved {
                                         target: target.id.clone(),
                                         package: after.name.clone(),
                                         reference: format!(
@@ -648,137 +663,159 @@ impl Engine {
                                         reason:
                                             "no upgrade fix for now: resolving would downgrade it"
                                                 .into(),
-                                    })
-                                }));
-                            proposal.held_back.push(target.id.clone());
-                            candidate.after = candidate.before.clone();
-                            candidate.files.clear();
-                            moved.clear();
+                                    }
+                                        })
+                                    }));
+                                proposal.held_back.push(target.id.clone());
+                                candidate.after = candidate.before.clone();
+                                candidate.files.clear();
+                                moved.clear();
+                            }
                         }
-                    }
-                    if options.scan {
-                        let report = scan::scan_pair(
-                            &target.id,
-                            if candidate.baseline_available {
-                                Some(&candidate.before)
+                        if options.scan {
+                            let report = scan::scan_pair(
+                                &target.id,
+                                if candidate.baseline_available {
+                                    Some(&candidate.before)
+                                } else {
+                                    None
+                                },
+                                &candidate.after,
+                                &options,
+                                stage.path(),
+                            )?;
+                            let passed = report.policy_passed;
+                            if let Some(chosen) = &mut security {
+                                if rounds < AIM_PAST_ROUNDS
+                                    && !options.precise.is_empty()
+                                    && chosen.raise(&report, options.security_target)
+                                {
+                                    aim_past = true;
+                                    return Ok(());
+                                }
+                                let verified = adapter
+                                    .declarations(stage.path(), &target)
+                                    .and_then(|declarations| {
+                                        let graph = adapter.lock_graph(stage.path(), &target)?;
+                                        chosen.verify(
+                                            &target,
+                                            &report,
+                                            &candidate.after,
+                                            &declarations,
+                                            graph.as_ref(),
+                                        )
+                                    });
+                                let (fixes, suggestions) = match verified {
+                                    Ok(outcome) => outcome,
+                                    Err(error) => {
+                                        proposal.scans.push(report);
+                                        return Err(error);
+                                    }
+                                };
+                                proposal.security.extend(fixes);
+                                candidate.suggestions.extend(suggestions);
+                            }
+                            proposal.scans.push(report);
+                            if !passed {
+                                return Err(Error::Policy(
+                                    "vulnerability threshold exceeded".into(),
+                                ));
+                            }
+                        }
+                        let mut changes = vec![];
+                        for path in candidate.files {
+                            working_tree::output_path(stage.path(), &path)?;
+                            working_tree::output_path(&root, &path)?;
+                            let after = fs::read_to_string(stage.path().join(&path))?;
+                            let before = if root.join(&path).exists() {
+                                Some(fs::read_to_string(root.join(&path))?)
                             } else {
                                 None
-                            },
-                            &candidate.after,
-                            &options,
-                            stage.path(),
-                        )?;
-                        let passed = report.policy_passed;
-                        if let Some(chosen) = &security {
-                            let verified = adapter.declarations(stage.path(), &target).and_then(
-                                |declarations| {
-                                    let graph = adapter.lock_graph(stage.path(), &target)?;
-                                    chosen.verify(
-                                        &target,
-                                        &report,
-                                        &candidate.after,
-                                        &declarations,
-                                        graph.as_ref(),
-                                    )
-                                },
-                            );
-                            let (fixes, suggestions) = match verified {
-                                Ok(outcome) => outcome,
-                                Err(error) => {
-                                    proposal.scans.push(report);
-                                    return Err(error);
-                                }
                             };
-                            proposal.security.extend(fixes);
-                            candidate.suggestions.extend(suggestions);
+                            if before.as_deref() != Some(&after) {
+                                let diff = similar::TextDiff::from_lines(
+                                    before.as_deref().unwrap_or(""),
+                                    &after,
+                                )
+                                .unified_diff()
+                                .header(
+                                    &format!("a/{}", path.display()),
+                                    &format!("b/{}", path.display()),
+                                )
+                                .to_string();
+                                changes.push(FileChange {
+                                    target: target.id.clone(),
+                                    path,
+                                    before,
+                                    after,
+                                    diff,
+                                });
+                            }
                         }
-                        proposal.scans.push(report);
-                        if !passed {
-                            return Err(Error::Policy("vulnerability threshold exceeded".into()));
-                        }
-                    }
-                    let mut changes = vec![];
-                    for path in candidate.files {
-                        working_tree::output_path(stage.path(), &path)?;
-                        working_tree::output_path(&root, &path)?;
-                        let after = fs::read_to_string(stage.path().join(&path))?;
-                        let before = if root.join(&path).exists() {
-                            Some(fs::read_to_string(root.join(&path))?)
-                        } else {
-                            None
-                        };
-                        if before.as_deref() != Some(&after) {
-                            let diff = similar::TextDiff::from_lines(
-                                before.as_deref().unwrap_or(""),
-                                &after,
-                            )
-                            .unified_diff()
-                            .header(
-                                &format!("a/{}", path.display()),
-                                &format!("b/{}", path.display()),
-                            )
-                            .to_string();
-                            changes.push(FileChange {
-                                target: target.id.clone(),
-                                path,
-                                before,
-                                after,
-                                diff,
-                            });
-                        }
-                    }
-                    // A file two targets share (a pyproject owned by Pixi and
-                    // uv) may change the same way in both: that is one change.
-                    changes.retain(|c| {
-                        !proposal
-                            .changes
+                        // A file two targets share (a pyproject owned by Pixi and
+                        // uv) may change the same way in both: that is one change.
+                        changes.retain(|c| {
+                            !proposal.changes.iter().any(|p| {
+                                p.path == c.path && p.before == c.before && p.after == c.after
+                            })
+                        });
+                        if changes
                             .iter()
-                            .any(|p| p.path == c.path && p.before == c.before && p.after == c.after)
-                    });
-                    if changes
-                        .iter()
-                        .any(|c| proposal.changes.iter().any(|p| p.path == c.path))
-                    {
-                        conflict = true;
-                        return Err(Error::Invalid(
-                            "targets propose overlapping file changes; select one owner".into(),
-                        ));
-                    }
-                    let explained = proposal.dependencies.len();
-                    proposal.dependencies.extend(moved);
-                    if let Some(chosen) = &security {
-                        let untargeted = chosen.untargeted(&proposal.dependencies[explained..]);
-                        if !untargeted.is_empty() {
-                            proposal.validation.push(format!(
-                                "{}: moved without being targeted: {}",
-                                target.id,
-                                untargeted.join(", ")
+                            .any(|c| proposal.changes.iter().any(|p| p.path == c.path))
+                        {
+                            conflict = true;
+                            return Err(Error::Invalid(
+                                "targets propose overlapping file changes; select one owner".into(),
                             ));
                         }
-                    }
-                    proposal.validation.extend(explain(
-                        &mut proposal.dependencies[explained..],
-                        adapter,
-                        &root,
-                        stage.path(),
-                        &target,
-                        &renames,
+                        let explained = proposal.dependencies.len();
+                        proposal.dependencies.extend(moved);
+                        if let Some(chosen) = &security {
+                            let untargeted = chosen.untargeted(&proposal.dependencies[explained..]);
+                            if !untargeted.is_empty() {
+                                proposal.validation.push(format!(
+                                    "{}: moved without being targeted: {}",
+                                    target.id,
+                                    untargeted.join(", ")
+                                ));
+                            }
+                        }
+                        proposal.validation.extend(explain(
+                            &mut proposal.dependencies[explained..],
+                            adapter,
+                            &root,
+                            stage.path(),
+                            &target,
+                            &renames,
+                        ));
+                        proposal.changes.extend(changes);
+                        proposal.suggestions.extend(candidate.suggestions);
+                        proposal.unresolved.extend(candidate.unresolved);
+                        proposal.validation.extend(candidate.validation);
+                        Ok(())
+                    });
+                if let (true, Some(chosen)) = (aim_past, &security) {
+                    rounds += 1;
+                    options = self.precise_fallback(&target, chosen.options(&requested)).0;
+                    // The next round notes again what still holds.
+                    proposal.validation.truncate(noted);
+                    proposal.validation.push(format!(
+                        "{}: newer advisories affect a fix release; aiming past it",
+                        target.id
                     ));
-                    proposal.changes.extend(changes);
-                    proposal.suggestions.extend(candidate.suggestions);
-                    proposal.unresolved.extend(candidate.unresolved);
-                    proposal.validation.extend(candidate.validation);
-                    Ok(())
-                });
-            if let Err(error) = prepared {
-                if conflict {
-                    return Err(error);
+                    continue;
                 }
-                proposal.failures.push(Failure {
-                    target: target.id,
-                    code: error.exit_code(),
-                    message: error.to_string(),
-                });
+                if let Err(error) = prepared {
+                    if conflict {
+                        return Err(error);
+                    }
+                    proposal.failures.push(Failure {
+                        target: target.id,
+                        code: error.exit_code(),
+                        message: error.to_string(),
+                    });
+                }
+                break;
             }
         }
         Ok(proposal)
