@@ -576,23 +576,54 @@ impl Adapter for Uv {
         } else {
             vec![]
         };
-        let mut args = lock(&[]);
-        if upgrades.is_empty() {
-            args.push("--upgrade".into());
-        }
-        for name in upgrades {
-            args.extend(["--upgrade-package".into(), name.to_owned()]);
-        }
+        let resolve = |upgrades: &[&str]| -> Result<String> {
+            let mut args = lock(&[]);
+            if upgrades.is_empty() {
+                args.push("--upgrade".into());
+            }
+            for name in upgrades {
+                args.extend(["--upgrade-package".into(), (*name).to_owned()]);
+            }
+            run_env(&uv, &args, &dir, timeout, options.tool_env("uv"))
+        };
         let lock_file = stage.join(lock_path(target));
         let before = fs::read(&lock_file).ok();
-        run_env(&uv, &args, &dir, timeout, options.tool_env("uv"))?;
+        let mut stays = vec![];
+        match resolve(&upgrades) {
+            // A fix version the resolver cannot reach, such as one a parent's
+            // requirement excludes, leaves its package where it is; the
+            // security update then reports that fix as blocked. The others
+            // are pinned one at a time, keeping each uv can reach.
+            Err(error) if !precise.is_empty() && unsatisfiable(&error) => {
+                let mut kept: Vec<&str> = options.packages.iter().map(String::as_str).collect();
+                if !kept.is_empty() {
+                    resolve(&kept)?;
+                }
+                for (request, asked) in precise.iter().zip(&options.precise) {
+                    kept.push(request);
+                    match resolve(&kept) {
+                        Ok(_) => {}
+                        Err(error) if unsatisfiable(&error) => {
+                            kept.pop();
+                            stays.push(format!(
+                                "{}: {} stays: uv cannot resolve {}",
+                                target.id, asked.package, asked.version
+                            ));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            result => {
+                result?;
+            }
+        }
         // Upgrading every registry package by name around Git pins, uv
         // reorders resolution-markers on a second run without moving any
         // version, then stays put: a run that changed the lock runs once
         // more, so the proposal is already settled.
         if keeps_git_pins && fs::read(&lock_file).ok() != before {
-            run_env(&uv, &args, &dir, timeout, options.tool_env("uv"))
-                .map_err(|e| Error::Operation(format!("settling pass: {e}")))?;
+            resolve(&upgrades).map_err(|e| Error::Operation(format!("settling pass: {e}")))?;
         }
         let resolved = check.resolved(stage, options.refresh_git)?;
         run_env(
@@ -602,8 +633,20 @@ impl Adapter for Uv {
             timeout,
             options.tool_env("uv"),
         )?;
-        check.candidate(stage, target, &resolved, vec![])
+        let mut candidate = check.candidate(stage, target, &resolved, vec![])?;
+        candidate.validation.extend(stays);
+        Ok(candidate)
     }
+}
+
+/// Whether uv failed because the requirements have no solution, rather than
+/// for a reason another attempt would share (the network, a build).
+fn unsatisfiable(error: &Error) -> bool {
+    // uv wraps its explanation, so words are compared across line breaks.
+    let message = error.to_string();
+    let words: Vec<&str> = message.split_whitespace().collect();
+    let message = words.join(" ");
+    message.contains("No solution found") || message.contains("are unsatisfiable")
 }
 
 /// Apply the edits of one manifest's text, keeping comments and layout.

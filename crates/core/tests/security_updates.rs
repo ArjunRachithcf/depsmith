@@ -77,11 +77,63 @@ fn prepare_with_releases(
     releases: &[(&str, &[&str])],
     failing: &[&str],
 ) -> Run {
+    prepare_scripted(
+        pyproject,
+        baseline,
+        next,
+        advisories,
+        options,
+        releases,
+        failing,
+        &|_| String::new(),
+    )
+}
+
+/// [`prepare_with_releases`] with a uv that finds no solution whenever its
+/// arguments contain `refuse`.
+#[allow(clippy::too_many_arguments)]
+fn prepare_refusing(
+    pyproject: &str,
+    baseline: &str,
+    next: &str,
+    advisories: &[(String, String)],
+    options: UpdateOptions,
+    releases: &[(&str, &[&str])],
+    failing: &[&str],
+    refuse: &str,
+) -> Run {
+    let refusal = format!("case \"$*\" in *'{refuse}'*) printf \"      we can conclude that your project's requirements are\\n      unsatisfiable.\\n\" >&2; exit 1;; esac\n");
+    prepare_scripted(
+        pyproject,
+        baseline,
+        next,
+        advisories,
+        options,
+        releases,
+        failing,
+        &|_| refusal.clone(),
+    )
+}
+
+/// [`prepare_with_releases`] with `prefix(tools directory)` run first by the
+/// uv stand-in, to answer some invocations differently.
+#[allow(clippy::too_many_arguments)]
+fn prepare_scripted(
+    pyproject: &str,
+    baseline: &str,
+    next: &str,
+    advisories: &[(String, String)],
+    options: UpdateOptions,
+    releases: &[(&str, &[&str])],
+    failing: &[&str],
+    prefix: &dyn Fn(&std::path::Path) -> String,
+) -> Run {
     let root = tempfile::tempdir().unwrap();
     let tools = tempfile::tempdir().unwrap();
     fs::write(root.path().join("pyproject.toml"), pyproject).unwrap();
     fs::write(root.path().join("uv.lock"), baseline).unwrap();
     let dir = tools.path();
+    let refusal = prefix(dir);
     fs::write(dir.join("next.lock"), next).unwrap();
     let rules: String = advisories
         .iter()
@@ -97,7 +149,7 @@ fn prepare_with_releases(
     let uv = script(
         "uv",
         format!(
-            "#!/bin/sh\ncase \"$1\" in\n  --version) echo 'uv 0.13.6';;\n  lock) echo \"$*\" >> '{d}/locks'; case \"$*\" in *--locked*) cmp -s '{d}/next.lock' uv.lock || exit 1;; *) cp '{d}/next.lock' uv.lock;; esac;;\n  *) exit 2;;\nesac\n",
+            "#!/bin/sh\n{refusal}case \"$1\" in\n  --version) echo 'uv 0.13.6';;\n  lock) echo \"$*\" >> '{d}/locks'; case \"$*\" in *--locked*) cmp -s '{d}/next.lock' uv.lock || exit 1;; *) cp '{d}/next.lock' uv.lock;; esac;;\n  *) exit 2;;\nesac\n",
             d = dir.display()
         ),
     );
@@ -300,6 +352,153 @@ fn a_transitive_package_left_below_its_fix_is_a_suggestion_naming_its_path() {
         .changes
         .iter()
         .all(|c| !c.path.ends_with("pyproject.toml")));
+}
+
+#[test]
+fn a_fix_the_resolver_cannot_reach_is_blocked_and_the_others_still_move() {
+    let run = prepare_refusing(
+        PYPROJECT,
+        &lock("1.15.0", "3.6", "2.0.0"),
+        &lock("1.15.0", "3.7", "2.0.0"),
+        &[
+            advisory("GHSA-direct", "idna", "3.6", "High", &["3.7"]),
+            advisory("GHSA-transitive", "urllib3", "2.0.0", "High", &["2.0.7"]),
+        ],
+        UpdateOptions::default(),
+        &[],
+        &[],
+        "urllib3==2.0.7",
+    );
+    let proposal = run.result.unwrap();
+    assert!(proposal.failures.is_empty(), "{:?}", proposal.failures);
+    assert_eq!(fix(&proposal, "GHSA-direct").outcome, FixOutcome::Fixed);
+    assert_eq!(
+        fix(&proposal, "GHSA-transitive").outcome,
+        FixOutcome::Blocked
+    );
+    assert!(proposal
+        .suggestions
+        .iter()
+        .any(|s| s.reason.contains("GHSA-transitive")));
+}
+
+#[test]
+fn a_fix_release_that_newer_advisories_affect_is_aimed_past() {
+    let raised = lock("1.15.0", "3.8", "2.0.0");
+    let run = prepare_scripted(
+        PYPROJECT,
+        &lock("1.15.0", "3.6", "2.0.0"),
+        &lock("1.15.0", "3.7", "2.0.0"),
+        &[
+            advisory("GHSA-old", "idna", "3.6", "High", &["3.7"]),
+            // 3.7, the fix of GHSA-old, has an advisory of its own.
+            advisory("GHSA-new", "idna", "3.7", "High", &["3.8"]),
+        ],
+        UpdateOptions::default(),
+        &[],
+        &[],
+        &|dir| {
+            fs::write(dir.join("raised.lock"), &raised).unwrap();
+            format!(
+                "case \"$*\" in *--locked*) cmp -s '{d}/raised.lock' uv.lock && exit 0;; *'idna==3.8'*) echo \"$*\" >> '{d}/locks'; cp '{d}/raised.lock' uv.lock; exit 0;; esac\n",
+                d = dir.display()
+            )
+        },
+    );
+    let proposal = run.result.unwrap();
+    assert!(proposal.failures.is_empty(), "{:?}", proposal.failures);
+    assert!(
+        run.locks.iter().any(|l| l.contains("idna==3.8")),
+        "{:?}",
+        run.locks
+    );
+    let old = fix(&proposal, "GHSA-old");
+    assert_eq!(old.outcome, FixOutcome::Fixed);
+    assert_eq!(old.fix_version.as_deref(), Some("3.8"));
+    assert!(proposal
+        .validation
+        .iter()
+        .any(|v| v.contains("aiming past it")));
+}
+
+/// A uv that locks idna at whichever version it is asked to pin.
+fn pins_what_is_asked(dir: &std::path::Path, versions: &[&str]) -> String {
+    let mut arms = String::new();
+    for version in versions {
+        let path = dir.join(format!("idna-{version}.lock"));
+        fs::write(&path, lock("1.15.0", version, "2.0.0")).unwrap();
+        arms.push_str(&format!(
+            "*'idna=={version}'*) echo \"$*\" >> '{}/locks'; cp '{}' uv.lock; exit 0;; ",
+            dir.display(),
+            path.display()
+        ));
+    }
+    format!("case \"$*\" in *--locked*) exit 0;; {arms}esac\n")
+}
+
+/// Prepare with idna locked at 3.6 and a uv that can pin `versions` of it.
+fn prepare_idna(advisories: &[(String, String)], versions: &[&str]) -> Run {
+    let baseline = lock("1.15.0", "3.6", "2.0.0");
+    prepare_scripted(
+        PYPROJECT,
+        &baseline,
+        &baseline,
+        advisories,
+        UpdateOptions::default(),
+        &[],
+        &[],
+        &|dir| pins_what_is_asked(dir, versions),
+    )
+}
+
+#[test]
+fn aiming_past_a_fix_release_never_brings_the_first_finding_back() {
+    // GHSA-old is fixed in 3.7 and 4.1; 4.0, which fixes the finding of
+    // 3.7, still has it.
+    let old = |version| advisory("GHSA-old", "idna", version, "High", &["3.7", "4.1"]);
+    let run = prepare_idna(
+        &[
+            old("3.6"),
+            old("4.0"),
+            advisory("GHSA-new", "idna", "3.7", "High", &["4.0"]),
+        ],
+        &["3.7", "4.0", "4.1"],
+    );
+    let proposal = run.result.unwrap();
+    assert!(proposal.failures.is_empty(), "{:?}", proposal.failures);
+    let old = fix(&proposal, "GHSA-old");
+    assert_eq!(old.outcome, FixOutcome::Fixed);
+    assert_eq!(old.fix_version.as_deref(), Some("4.1"));
+}
+
+#[test]
+fn a_fix_release_no_newer_one_clears_still_fails_the_update() {
+    // Nothing fixes both: 4.0 has GHSA-old, and 3.7 has GHSA-new.
+    let old = |version| advisory("GHSA-old", "idna", version, "High", &["3.7"]);
+    let run = prepare_idna(
+        &[old("3.6"), advisory("GHSA-new", "idna", "3.7", "High", &[])],
+        &["3.7"],
+    );
+    let proposal = run.result.unwrap();
+    assert_eq!(proposal.failures.len(), 1);
+    assert!(proposal.failures[0].message.contains("introduced findings"));
+    assert!(proposal.changes.is_empty());
+}
+
+#[test]
+fn aiming_past_several_releases_is_noted_once() {
+    let run = prepare_idna(
+        &[
+            advisory("GHSA-a", "idna", "3.6", "High", &["3.7"]),
+            advisory("GHSA-b", "idna", "3.7", "High", &["3.8"]),
+            advisory("GHSA-c", "idna", "3.8", "High", &["3.9"]),
+        ],
+        &["3.7", "3.8", "3.9"],
+    );
+    let proposal = run.result.unwrap();
+    assert_eq!(fix(&proposal, "GHSA-a").fix_version.as_deref(), Some("3.9"));
+    let notes = proposal.validation.iter();
+    assert_eq!(notes.filter(|v| v.contains("aiming past it")).count(), 1);
 }
 
 /// `lock` without the edge from idna to urllib3, so no declared dependency
