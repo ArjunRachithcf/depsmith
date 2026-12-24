@@ -22,5 +22,6 @@ versions have been tested, and what each adapter supports.
 | Exit 3 with a backend's error | The last 40 stderr lines are shown with credentials redacted, under the backend's error line when they hold none. Timeouts: raise `--timeout-seconds`. |
 | Exit 5 | Some targets failed; others can be applied with `--allow-partial`. |
 | An apply was interrupted | Run `depsmith recover --root PATH`. |
+| "error sending request" behind a company proxy | A proxy that inspects TLS signs with its own certificate authority. depsmith trusts the system certificate store besides its bundled roots: install the authority there, or name a PEM file in `SSL_CERT_FILE`. "cannot construct HTTP client" means that store or file holds no valid certificate. |
 | Suggestion "not established" | The availability lookup failed (network, authenticated or non-JSON index, unrecognised `exclude-newer`). The suggestion is kept, not dropped. |
 | Package listed as unassessed | No verifiable identity; add a reviewed identity mapping if appropriate. Unassessed is never clean. |
