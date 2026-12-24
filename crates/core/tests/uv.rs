@@ -535,6 +535,42 @@ mod stand_in {
     }
 
     #[test]
+    fn selected_packages_still_move_when_a_precise_request_is_refused() {
+        let options = UpdateOptions {
+            packages: vec!["idna".into()],
+            precise: vec![depsmith_core::PreciseUpdate {
+                package: "six".into(),
+                version: "9.9.9".into(),
+            }],
+            ..Default::default()
+        };
+        let refuse = "case \"$*\" in *six==9.9.9*) echo 'No solution found' >&2; exit 1;; esac";
+        let run = prepare_with(
+            Some(&lock("3.0", "aaaa")),
+            &lock("3.1", "aaaa"),
+            options,
+            refuse,
+            "",
+        );
+        assert!(
+            run.proposal.failures.is_empty(),
+            "{:?}",
+            run.proposal.failures
+        );
+        let moves: Vec<bool> = lock_calls(&run)
+            .iter()
+            .filter(|c| !c.contains("--locked"))
+            .map(|c| c.contains("six==9.9.9"))
+            .collect();
+        assert_eq!(moves, [true, false, true], "{:?}", run.calls);
+        let notes = run.proposal.validation.join("\n");
+        assert!(
+            notes.contains("six stays: uv cannot resolve 9.9.9"),
+            "{notes}"
+        );
+    }
+
+    #[test]
     fn index_packages_upgrade_while_git_pins_stay() {
         let run = prepare(
             Some(&lock("3.0", "aaaa")),
