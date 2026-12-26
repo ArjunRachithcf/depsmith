@@ -61,7 +61,7 @@ instead of being ignored. See the `depsmith_core::adapter` module docs.
 - `rewrite`: apply `Edit`s to those declarations in the stage, keeping
   comments and layout.
 - `availability`: the registry of each ecosystem and any release-age policy,
-  as data (`RegistryConfig`).
+  as data (`AvailabilityConfig`, holding a `RegistryConfig` per ecosystem).
 - `pin` and `accept_reference`: an immutable replacement for a movable
   reference, such as the commit of an action's release tag, and an adapter's
   own resolution of `--accept`, such as an action moving to a newer major.
