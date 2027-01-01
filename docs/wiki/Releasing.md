@@ -54,7 +54,7 @@ targets it, and a final release fails validation until that file is removed.
    succeed does it request the environment approvals. It publishes
    `depsmith-core` then `depsmith` to crates.io, then uploads those tested
    wheels and sdist to PyPI, and creates a **draft** GitHub release (a pre-release for
-   `a`/`b`/`rc` tags) with the CLI archives named by target triple, the install
+   `-alpha.N`/`-beta.N`/`-rc.N` tags) with the CLI archives named by target triple, the install
    scripts, Python distributions, the Linux conda package and `SHA256SUMS`.
    Inspect and publish the GitHub draft separately.
 
